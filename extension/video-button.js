@@ -1,4 +1,6 @@
 // Shows a download button beside a video playing on the page, and a menu of its qualities.
+// The button can be dragged out of the way, and its spot on the video is kept for the site. Its
+// close mark hides it on the page until the page is loaded again.
 //
 // It stays cheap on every page: nothing runs until a video starts or the pointer reaches one, and
 // no address leaves the page until the user clicks. Videos using DRM get no button. The closed
@@ -17,6 +19,8 @@
     unknown: 'ไม่ทราบขนาด',
     sent: 'ส่งเข้า Speed Downloader แล้ว',
     hide: 'ซ่อนปุ่มในหน้านี้',
+    close: 'ปิดปุ่มในหน้านี้',
+    drag: 'ลากเพื่อย้ายปุ่ม',
     reload: 'โหลดหน้านี้ใหม่แล้วลองอีกครั้ง',
     problems: {
       'video-drm': 'วิดีโอนี้มี DRM จึงโหลดไม่ได้',
@@ -36,6 +40,8 @@
     unknown: 'Size unknown',
     sent: 'Sent to Speed Downloader',
     hide: 'Hide on this page',
+    close: 'Close on this page',
+    drag: 'Drag to move the button',
     reload: 'Reload this page and try again',
     problems: {
       'video-drm': 'This video has DRM, so it cannot be downloaded.',
@@ -53,11 +59,18 @@
     * { box-sizing: border-box; font: 13px/1.4 "Segoe UI Variable Text", "Segoe UI", "Leelawadee UI", system-ui, sans-serif; }
     button { margin: 0; border: 0; cursor: pointer; color: inherit; background: transparent; text-align: left; }
     button:focus-visible { outline: 2px solid #d6e86b; outline-offset: 1px; }
-    .get { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px 0 9px; border-radius: 15px; background: #2a4234; color: #f2f0ea; font-weight: 600; white-space: nowrap; box-shadow: 0 2px 8px rgb(0 0 0 / 0.35); }
+    .bar { display: flex; align-items: center; gap: 4px; }
+    .get { display: flex; touch-action: none; align-items: center; gap: 6px; height: 30px; padding: 0 12px 0 9px; border-radius: 15px; background: #2a4234; color: #f2f0ea; font-weight: 600; white-space: nowrap; box-shadow: 0 2px 8px rgb(0 0 0 / 0.35); }
     .get:hover { background: #355340; }
+    .bar.dragging .get { cursor: grabbing; }
+    .close { display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 11px; background: #2a4234; color: #f2f0ea; box-shadow: 0 2px 8px rgb(0 0 0 / 0.35); opacity: 0.75; }
+    .close:hover, .close:focus-visible { opacity: 1; background: #355340; }
+    .close svg { stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
     .get svg { flex: none; }
     .get circle { fill: #d6e86b; }
-    .menu { position: absolute; top: calc(100% + 6px); right: 0; width: 270px; max-height: 340px; overflow-y: auto; padding: 0 5px 5px; border: 1px solid #d6d3c8; border-radius: 12px; background: #ffffff; color: #1f2e25; box-shadow: 0 8px 22px rgb(20 35 25 / 0.28); }
+    .menu { position: absolute; top: calc(100% + 6px); right: 0; bottom: auto; left: auto; width: 270px; max-height: 340px; overflow-y: auto; padding: 0 5px 5px; border: 1px solid #d6d3c8; border-radius: 12px; background: #ffffff; color: #1f2e25; box-shadow: 0 8px 22px rgb(20 35 25 / 0.28); }
+    .menu.up { top: auto; bottom: calc(100% + 6px); }
+    .menu.start { right: auto; left: 0; }
     .head { display: flex; align-items: center; height: 40px; padding: 0 8px; font-weight: 600; }
     .note { padding: 12px 8px 14px; color: #5c6a60; }
     .row { display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 8px; border-radius: 8px; }
@@ -72,12 +85,20 @@
       .row:hover, .row:focus-visible { background: #2f3e35; }
     }
   `;
+  const DRAG_START = 5;
+  const SPOT_KEY = `button-spot:${location.host}`;
   const MARK = [[3, 0], [3, 1], [1, 2], [3, 2], [5, 2], [2, 3], [3, 3], [4, 3], [3, 4], [1, 6], [2, 6], [3, 6], [4, 6], [5, 6]];
 
   let current = null;
   let host = null;
+  let bar = null;
   let getButton = null;
   let menu = null;
+  // Where the button sits, as a share of the free room across and down its video. 1, 0 is the
+  // top right corner. Values outside 0 to 1 put it beside the video.
+  let spot = { x: 1, y: 0 };
+  let drag = null;
+  let dragged = false;
   let dismissed = false;
   let open = false;
   let timer = null;
@@ -109,6 +130,79 @@
     return svg;
   }
 
+  function closeIcon() {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 10 10');
+    svg.setAttribute('width', '10');
+    svg.setAttribute('height', '10');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', 'M2 2l6 6M8 2l-6 6');
+    svg.append(path);
+    return svg;
+  }
+
+  const validSpot = (value) => value && Number.isFinite(value.x) && Number.isFinite(value.y) && Math.abs(value.x) < 50 && Math.abs(value.y) < 50;
+
+  function loadSpot() {
+    try {
+      chrome.storage.local.get(SPOT_KEY).then((saved) => {
+        if (!drag && validSpot(saved?.[SPOT_KEY])) {
+          spot = { x: saved[SPOT_KEY].x, y: saved[SPOT_KEY].y };
+          place();
+        }
+      }, () => {});
+    } catch {
+      // The extension was reloaded while this page stayed open, so the button keeps its default spot.
+    }
+  }
+
+  function saveSpot() {
+    try {
+      chrome.storage.local.set({ [SPOT_KEY]: spot }).catch(() => {});
+    } catch {
+      // As above: the spot is then kept only until the page is closed.
+    }
+  }
+
+  function startDrag(event) {
+    if (!event.isTrusted || event.button !== 0) return;
+    const box = host.getBoundingClientRect();
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: event.clientX - box.left, dy: event.clientY - box.top, moving: false };
+    getButton.setPointerCapture(event.pointerId);
+  }
+
+  function moveDrag(event) {
+    if (!drag || event.pointerId !== drag.id || !event.isTrusted) return;
+    if (!drag.moving) {
+      if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < DRAG_START) return;
+      drag.moving = true;
+      bar.classList.add('dragging');
+      if (open) closeMenu();
+    }
+    spot = spotFor(event.clientX - drag.dx, event.clientY - drag.dy);
+    place();
+  }
+
+  function endDrag(event) {
+    if (!drag || event.pointerId !== drag.id) return;
+    const moved = drag.moving;
+    drag = null;
+    bar.classList.remove('dragging');
+    if (!moved) return;
+    // The click that ends a drag must not open the menu.
+    dragged = true;
+    setTimeout(() => { dragged = false; }, 0);
+    saveSpot();
+  }
+
+  function dismiss() {
+    dismissed = true;
+    closeMenu();
+    check();
+  }
+
   function build() {
     host = document.createElement('div');
     host.setAttribute('data-speed-downloader', '');
@@ -121,17 +215,33 @@
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(CSS);
     root.adoptedStyleSheets = [sheet];
+    bar = make('div', 'bar');
     getButton = make('button', 'get');
     getButton.type = 'button';
+    getButton.title = t.drag;
     getButton.append(markIcon(), make('span', '', t.button));
     getButton.addEventListener('click', (event) => {
-      if (event.isTrusted) toggleMenu();
+      if (event.isTrusted && !dragged) toggleMenu();
     });
+    getButton.addEventListener('pointerdown', startDrag);
+    getButton.addEventListener('pointermove', moveDrag);
+    getButton.addEventListener('pointerup', endDrag);
+    getButton.addEventListener('pointercancel', endDrag);
+    const closeButton = make('button', 'close');
+    closeButton.type = 'button';
+    closeButton.title = t.close;
+    closeButton.setAttribute('aria-label', t.close);
+    closeButton.append(closeIcon());
+    closeButton.addEventListener('click', (event) => {
+      if (event.isTrusted) dismiss();
+    });
+    bar.append(getButton, closeButton);
     menu = make('div', 'menu');
     menu.hidden = true;
     menu.style.display = 'none';
     menu.setAttribute('role', 'menu');
-    root.append(getButton, menu);
+    root.append(bar, menu);
+    loadSpot();
     (document.fullscreenElement ?? document.documentElement).append(host);
   }
 
@@ -158,21 +268,37 @@
     return best;
   }
 
+  /** The free room the button moves in: inside its video, or the page when the player keeps the video out of reach. */
+  function room() {
+    const width = bar.offsetWidth;
+    const height = bar.offsetHeight;
+    const rect = current ? current.getBoundingClientRect() : { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+    return {
+      left: rect.left + MARGIN,
+      top: rect.top + MARGIN,
+      across: Math.max(1, rect.right - rect.left - width - 2 * MARGIN),
+      down: Math.max(1, rect.bottom - rect.top - height - 2 * MARGIN),
+      width,
+      height,
+    };
+  }
+
+  function spotFor(left, top) {
+    const r = room();
+    return { x: (left - r.left) / r.across, y: (top - r.top) / r.down };
+  }
+
   function place() {
     framePending = false;
     if ((!current && !mediaSeen) || !host) return;
-    const width = getButton.offsetWidth;
-    if (!current) {
-      // The player keeps its video out of reach, so the button waits in the corner of the page.
-      host.style.setProperty('top', `${MARGIN}px`, 'important');
-      host.style.setProperty('left', `${innerWidth - width - MARGIN}px`, 'important');
-      return;
-    }
-    const rect = current.getBoundingClientRect();
-    const top = Math.max(MARGIN, Math.min(rect.top + MARGIN, innerHeight - 40));
-    const left = Math.max(MARGIN, Math.min(rect.right - width - MARGIN, innerWidth - width - MARGIN));
+    const r = room();
+    const top = Math.max(MARGIN, Math.min(r.top + spot.y * r.down, innerHeight - r.height - MARGIN));
+    const left = Math.max(MARGIN, Math.min(r.left + spot.x * r.across, innerWidth - r.width - MARGIN));
     host.style.setProperty('top', `${top}px`, 'important');
     host.style.setProperty('left', `${left}px`, 'important');
+    // The menu opens toward the side of the screen that has room for it.
+    menu.classList.toggle('up', top + r.height / 2 > innerHeight / 2);
+    menu.classList.toggle('start', left + r.width < 280);
   }
 
   function placeSoon() {
@@ -201,6 +327,7 @@
     const protectedVideo = [...document.getElementsByTagName('video')].some((video) => video.mediaKeys);
     const show = !dismissed && !protectedVideo && (!!next || mediaSeen);
     if (!show && open) closeMenu();
+    if (!show) drag = null;
     if (show && !host) build();
     current = next;
     if (show && !host.isConnected) (document.fullscreenElement ?? document.documentElement).append(host);
@@ -255,10 +382,7 @@
     return Object.assign(make('button', 'row hide', t.hide), {
       type: 'button',
       onclick: (event) => {
-        if (!event.isTrusted) return;
-        dismissed = true;
-        closeMenu();
-        check();
+        if (event.isTrusted) dismiss();
       },
     });
   }
