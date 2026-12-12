@@ -69,8 +69,8 @@ test('the video button script is declared and never turns on DRM or runs before 
 test('the video button can be dragged and closed only by a real pointer, and keeps its spot per site', () => {
   const script = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'extension', 'video-button.js'), 'utf8');
   for (const name of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) assert.ok(script.includes(`'${name}'`), `${name} is handled`);
-  assert.match(script, /function startDrag\(event\) \{\n\s+if \(!event\.isTrusted/, 'a page script cannot start a drag');
-  assert.match(script, /closeButton\.addEventListener\('click', \(event\) => \{\n\s+if \(event\.isTrusted\) dismiss\(\)/, 'a page script cannot close the button');
+  assert.match(script, /function startDrag\(event\) \{\s+if \(!event\.isTrusted/, 'a page script cannot start a drag');
+  assert.match(script, /closeButton\.addEventListener\('click', \(event\) => \{\s+if \(event\.isTrusted\) dismiss\(\)/, 'a page script cannot close the button');
   assert.ok(script.includes('!dragged) toggleMenu()'), 'the click that ends a drag does not open the menu');
   assert.ok(script.includes('chrome.storage.local'), 'the spot is kept between visits');
   const manifest = JSON.parse(fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'extension', 'manifest.json'), 'utf8'));
